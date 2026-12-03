@@ -125,7 +125,8 @@ export function buildWorkout(input) {
   const byMuscle = m => pool.filter(ex => ex.muscle === m);
   // Most sets a muscle can take in one workout: the per-session limit, or
   // every exercise at the 4-set maximum if there are few exercises.
-  const capOf = m => Math.min(PER_SESSION_CAP, byMuscle(m).length * MAX_SETS_PER_EXERCISE);
+  const perLift = input.maxSets || MAX_SETS_PER_EXERCISE;
+  const capOf = m => Math.min(PER_SESSION_CAP, byMuscle(m).length * perLift);
   const muscleNeed = m => regionsOf(m).reduce((s, r) => s + need[r], 0);
   const score = m => (muscleNeed(m) + 0.5) * readiness[m] + jitter() * 0.8;
   const available = Object.keys(MUSCLES).filter(m => byMuscle(m).length >= 2 && regionsOf(m).some(r => !ignoredSet.has(r)));
@@ -208,8 +209,8 @@ export function buildWorkout(input) {
   const usedVersions = exercises.filter(e => usage[e.id] && e.movement);
   const plainSwitch = ex => !usage[ex.id] && usedVersions.some(u => u.movement === ex.movement && !worthBoth(u, ex));
   for (const m of chosen) {
-    const nEx = Math.min(byMuscle(m).length, Math.max(2, Math.ceil(alloc[m] / MAX_SETS_PER_EXERCISE)));
-    const setsEach = evenSplit(alloc[m], nEx);
+    const nEx = Math.min(byMuscle(m).length, Math.max(2, Math.ceil(alloc[m] / perLift)));
+    const setsEach = evenSplit(Math.min(alloc[m], nEx * perLift), nEx);
     const remaining = Object.fromEntries(regionsOf(m).map(r => [r, need[r]]));
     const usedRegions = new Set();
     const usedIds = new Set();

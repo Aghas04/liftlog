@@ -490,16 +490,19 @@ export function modelSeconds(workout, lookup, { rests = {}, restSec = 90 } = {})
 // rests: learned rest per lift (rest.js); timeScale: how your real workouts
 // compare with this per-lift timing (1 = exactly), so estimates match you.
 // supersets: false to never pair lifts (time is then fit by trimming).
-export function buildSession({ type, variant, setsByMuscle, lookup, profile, secPerSet = 130, restSec = 90, perLift = false, rests = {}, timeScale = 1, supersets = true }) {
+// maxSets: most sets on one lift (your setting; 4 by default). spare: more
+// lifts for each muscle (from this day type's other A/B/C variants), used when
+// fewer sets per lift need more lifts. mainZone: the rep range main lifts use.
+export function buildSession({ type, variant, setsByMuscle, lookup, profile, secPerSet = 130, restSec = 90, perLift = false, rests = {}, timeScale = 1, supersets = true, maxSets = 4, spare = {}, mainZone = [3, 6] }) {
   const day = PLAN_DAYS[type];
   const items = [];
   const notes = [];
   for (const m of day.muscles) {
     const sets = setsByMuscle[m] || 0;
-    const list = variant[m] || [];
+    const list = [...new Set([...(variant[m] || []), ...(maxSets < 4 ? spare[m] || [] : [])])];
     if (sets < 2 || !list.length) continue;
-    const k = Math.min(list.length, sets >= 4 ? Math.max(2, Math.ceil(sets / 4)) : 1);
-    const per = splitSets(Math.min(sets, k * 4), k);
+    const k = Math.min(list.length, Math.max(sets >= 4 ? 2 : 1, Math.ceil(sets / maxSets)));
+    const per = splitSets(Math.min(sets, k * maxSets), k);
     list.slice(0, k).forEach((id, j) => items.push({ exId: id, muscle: m, sets: per[j], core: j === 0, compound: !!lookup(id).compound }));
   }
   const pri = profile.priority || [];
@@ -517,9 +520,9 @@ export function buildSession({ type, variant, setsByMuscle, lookup, profile, sec
   const WARMUP_SEC = 150, CHANGE_SEC = 45;
   // A set's own time from its typical reps (about 3 s a rep plus getting set);
   // one-arm and single-leg lifts do the work twice.
-  const work = it => setSeconds(it.main ? 5 : it.compound ? 9 : 11) * (lookup(it.exId).unilateral ? 2 : 1);
+  const work = it => setSeconds(it.main ? Math.round((mainZone[0] + mainZone[1]) / 2) : it.compound ? 9 : 11) * (lookup(it.exId).unilateral ? 2 : 1);
   // Rest: what you've been learned to need on this lift, else the rest rules.
-  const restOf = it => rests[it.exId] ?? restSeconds(lookup(it.exId), { base: restSec, zone: it.main ? [3, 6] : null });
+  const restOf = it => rests[it.exId] ?? restSeconds(lookup(it.exId), { base: restSec, zone: it.main ? mainZone : null });
   const perSet = it => {
     const usual = perLift ? (work(it) + restOf(it)) * timeScale : secPerSet;
     return it.rest != null ? Math.min(usual, (work(it) + it.rest) * timeScale) : usual;
@@ -623,7 +626,7 @@ function sessionOrder(items, priority) {
  */
 export function planWeek(input) {
   // deload: this is a deload week (fewer sets). carry: false turns off carrying last week's shortfall.
-  const { profile, plan, workouts = [], lookup, now = Date.now(), secPerSet = 130, deload = false, carry = true, perLift = false, rests = {}, timeScale = null, supersets = true } = input;
+  const { profile, plan, workouts = [], lookup, now = Date.now(), secPerSet = 130, deload = false, carry = true, perLift = false, rests = {}, timeScale = null, supersets = true, maxSets = 4, repRange = null } = input;
   const split = splitById(plan.splitId);
   const ws = weekKey(now);
   const wk = String(ws);
@@ -854,7 +857,12 @@ export function planWeek(input) {
 
   // Build each session.
   const restSec = Math.max(60, secPerSet - 40);
-  const built = sessions.map((s, i) => buildSession({ type: s.type, variant: s.variant, setsByMuscle: perSession[i], lookup, profile, secPerSet, restSec, perLift, rests, timeScale: timeScale || 1, supersets }));
+  // Fewer sets per lift: the day can also use the lifts its other A/B/C variants
+  // already train this muscle with (never one taken out of this session).
+  const spareOf = s => (maxSets < 4 ? Object.fromEntries(Object.keys(MUSCLES).map(m => [m, (plan.slots[s.type] || []).flatMap(v => v[m] || [])
+    .filter(id => !(edits[s.seq]?.remove || []).includes(id))])) : {});
+  const listOf = (s, m) => [...new Set([...(s.variant[m] || []), ...(spareOf(s)[m] || [])])];
+  const built = sessions.map((s, i) => buildSession({ type: s.type, variant: s.variant, setsByMuscle: perSession[i], lookup, profile, secPerSet, restSec, perLift, rests, timeScale: timeScale || 1, supersets, maxSets, spare: spareOf(s), mainZone: repRange || [3, 6] }));
 
   // Make the week add up. Count what's done plus what's planned exactly the way
   // the weekly card does (each lift's own indirect work), then trim or add
@@ -906,16 +914,16 @@ export function planWeek(input) {
         break;
       }
       if (have < goal - 0.5) {
-        // Add a set where there's room: up to 4 per lift, the per-session cap, and the time limit.
-        const c = built.flatMap(b => b.items.filter(it => it.muscle === m && !it.main && it.sets < 4).map(it => ({ b, it })))
+        // Add a set where there's room: up to the per-lift most, the per-session cap, and the time limit.
+        const c = built.flatMap(b => b.items.filter(it => it.muscle === m && !it.main && it.sets < maxSets).map(it => ({ b, it })))
           .filter(x => setsIn(x.b, m) < PER_SESSION_CAP && x.b.estMinutes + setMin(x.it) <= limitMin + 0.5)
           .sort((a, z) => (setsIn(a.b, m) - setsIn(z.b, m)) || (z.it.core - a.it.core))[0];
         if (c) { c.it.sets++; c.b.estMinutes += setMin(c.it); continue; }
         // Every lift is at 4 sets: bring in the day's next lift for this muscle.
         const room = sessions.map((s, i) => ({ s, b: built[i] })).find(({ s, b }) => setsIn(b, m) > 0 && setsIn(b, m) + 2 <= PER_SESSION_CAP
-          && (s.variant[m] || []).some(id => !b.items.some(it => it.exId === id)));
+          && listOf(s, m).some(id => !b.items.some(it => it.exId === id)));
         if (room) {
-          const id = room.s.variant[m].find(x => !room.b.items.some(it => it.exId === x));
+          const id = listOf(room.s, m).find(x => !room.b.items.some(it => it.exId === x));
           const it = { exId: id, muscle: m, sets: 2, core: false, compound: !!lookup(id).compound, ...(lookup(id).compound ? {} : { rest: ISO_REST }) };
           if (room.b.estMinutes + 2 * setMin(it) + 0.75 <= limitMin + 0.5) {
             room.b.items.push(it);

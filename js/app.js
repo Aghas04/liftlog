@@ -320,6 +320,7 @@ function startWorkout(dayId, from, template, name, extra = {}, readiness = null)
 // suggestion's rep pattern for their position.
 function resizeSets(entry, n) {
   const ex = exercise(entry.exId);
+  if (maxSetsPref()) n = Math.min(n, maxSetsPref());
   const warm = entry.sets.filter(s => s.warmup);
   // Not started: the suggestion itself takes the plan's set count, so the 🎯
   // line and the rows match and extra sets get the planned drop.
@@ -377,11 +378,21 @@ function personalRate() {
 }
 
 // zone: rep range override (strength-goal main lifts use [3, 6]).
+// Your rep range (Settings) for weighted lifts; bodyweight, assisted and timed
+// lifts keep their own. null = the research defaults (engine.zoneFor).
+const REP_CHOICES = [null, [6, 8], [8, 10], [8, 12], [10, 12], [12, 15]];
+const prefZone = ex => (state.settings.repRange && !isTimed(ex) && !isBW(ex) && !isAssist(ex) ? state.settings.repRange : null);
+// Before a big weight jump a lift may go a little past your range (to 12, or 3 past a higher top).
+const repExtTop = r => (r[1] < 12 ? 12 : r[1] + 3);
+const maxSetsPref = () => state.settings.maxSets || null;
+
 function suggestionFor(ex, fatigue = 0, zone = null) {
   const inc = increment(ex);
+  const pz = prefZone(ex);
+  if (pz) zone = pz;
   let sug = suggest(ex, historyFor(ex.id), {
     increment: inc, bodyweight: bodyweightOn(), fatigue, fatigueRate: personalRate().rate,
-    formatWeight: v => `${fmtW(v)} ${wu()}`, ...(zone ? { zone } : {}), phase: state.settings.dietPhase || 'maintain',
+    formatWeight: v => `${fmtW(v)} ${wu()}`, ...(zone ? { zone } : {}), ...(pz ? { extTop: repExtTop(pz) } : {}), phase: state.settings.dietPhase || 'maintain',
   });
   // After switching to kg, old lb weights (135 lb = 61.23 kg) aren't real kg
   // loads; snap those onto the step grid. Weights already typed in kg stay as is.
@@ -450,7 +461,10 @@ function rebuildEntry(e, fatigue) {
 // zone: rep range override kept on the entry (strength-goal main lifts).
 function buildEntry(exId, from, fatigue = 0, zone = null) {
   const ex = exercise(exId);
+  zone = prefZone(ex) || zone;
   let sug = suggestionFor(ex, fatigue, zone);
+  // Your most sets per lift (Settings).
+  if (sug && maxSetsPref() && sug.reps.length > maxSetsPref()) sug = fitSets(sug, maxSetsPref(), ex);
   if (!sug) sug = resetStart(ex, zone);
   if (!sug && !from) from = relatedStart(ex);
   if (!sug && from) {
@@ -1595,7 +1609,7 @@ const planCtx = () => {
   const nextMon = planWeekKey(Date.now()) + 7 * DAY + 12 * 3600000;
   // A deload that touched last week: its low volume isn't a shortfall to make up.
   const lastMon = planWeekKey(Date.now()) - 7 * DAY;
-  return { exercises: p.exercises, lookup: exercise, blocked: blocked(), usage: p.usage, deload: inDeload(), perLift: true, rests: restSecsMap(), timeScale: timeScale(), supersets: state.settings.supersets !== false, deloadNext: until > nextMon, deloadPrev: until > lastMon && until - 7 * DAY < planWeekKey(Date.now()) };
+  return { exercises: p.exercises, lookup: exercise, blocked: blocked(), usage: p.usage, deload: inDeload(), perLift: true, rests: restSecsMap(), timeScale: timeScale(), supersets: state.settings.supersets !== false, maxSets: maxSetsPref() || 4, repRange: state.settings.repRange || null, deloadNext: until > nextMon, deloadPrev: until > lastMon && until - 7 * DAY < planWeekKey(Date.now()) };
 };
 const todayIdx = () => (new Date().getDay() + 6) % 7;
 
@@ -1746,7 +1760,7 @@ function viewPlan() {
 
 // Rep range shown for a planned item.
 function itemZone(it) {
-  const [lo, hi] = it.main ? STRENGTH_ZONE : zoneFor(exercise(it.exId));
+  const [lo, hi] = prefZone(exercise(it.exId)) || (it.main ? STRENGTH_ZONE : zoneFor(exercise(it.exId)));
   return `${lo}–${hi} ${exercise(it.exId).timed ? 'seconds' : 'reps'}`;
 }
 
@@ -2424,7 +2438,7 @@ function runBuild() {
   const plan = buildWorkout({
     workouts: state.workouts, lookup: exercise, exercises: gp.exercises, budget, mode: b.mode, muscles: b.muscles,
     weeklyTarget: state.settings.weeklyTarget, ignored: state.settings.ignoredRegions, snoozed: state.settings.neglectSnooze,
-    seed: b.seed, usage: gp.usage, exclude: blocked(),
+    seed: b.seed, usage: gp.usage, exclude: blocked(), maxSets: maxSetsPref(),
     level: state.plan?.profile?.level || null,
     muscleTargets: state.plan ? weeklyTargets(state.plan.profile, state.plan.volume, pace(), state.plan.splitId) : null,
     soon: soonMuscles(),
@@ -3004,6 +3018,10 @@ function sheetHtml() {
       const workout = `
         <div class="field"><span>Diet phase</span>${chips([['bulk', 'Bulking'], ['maintain', 'Maintaining'], ['cut', 'Cutting']], 'setPhase', null, k => (state.settings.dietPhase || 'maintain') === k)}
           <small class="muted">${{ bulk: 'Eating in a surplus: normal progression.', maintain: 'Eating at maintenance: normal progression.', cut: 'Eating in a deficit: muscle gain is limited, strength mostly holds, so keeping your weights counts as success and the plan doesn\'t add volume.' }[state.settings.dietPhase || 'maintain']}</small></div>
+        <div class="field"><span>Sets per lift</span>${chips([['auto', 'Auto'], ['2', '2'], ['3', '3'], ['4', '4']], 'setMaxSets', null, k => String(state.settings.maxSets || 'auto') === k)}
+          <small class="muted">${state.settings.maxSets ? `At most ${state.settings.maxSets} sets on each lift. Weekly sets per muscle stay the same: the plan adds another lift for a muscle when it needs more, which also trains more of the muscle's parts.` : 'Auto: 2-4 sets a lift, as many lifts as each muscle needs.'}</small></div>
+        <div class="field"><span>Rep range (weighted lifts)</span>${chips(REP_CHOICES.map(r => [r ? r.join('-') : 'auto', r ? r.join('–') : 'Auto']), 'setRepRange', null, k => (state.settings.repRange ? state.settings.repRange.join('-') : 'auto') === k)}
+          <small class="muted">${state.settings.repRange ? `Every weighted lift aims for ${state.settings.repRange.join('–')} reps, main lifts included. Muscle grows about the same from roughly 5 to 30 reps when sets end near failure; heavier ranges build a bit more top-end strength. Weight goes up once your sets reach ${state.settings.repRange[1]}; when the next weight would land under your range, a lift can go up to ${repExtTop(state.settings.repRange)} so the new weight lands in range. Bodyweight lifts and holds keep their own ranges.` : 'Auto: 6–12 on weighted compounds, 8–12 on isolation lifts (3–6 on main lifts with a strength goal). Bodyweight lifts go higher.'}</small></div>
         <div class="field"><span>Supersets in planned workouts</span>${chips([['on', 'On'], ['off', 'Off']], 'setSupersets', null, k => (state.settings.supersets !== false ? 'on' : 'off') === k)}
           <small class="muted">${state.settings.supersets !== false ? 'When a session runs over your time, the plan pairs two lifts that don\'t share muscles, back to back. That keeps your reps and saves time.' : 'No pairing: when a session runs over your time, the plan trims sets instead, and the week shows any muscle below its goal.'} You can still superset by hand from a lift's ••• menu.</small></div>
         <div class="field"><span>Units</span>${chips([['lb', 'Pounds (lb)'], ['kg', 'Kilograms (kg)']], 'setUnits', null, k => U() === k)}</div>
@@ -4343,6 +4361,20 @@ const actions = {
   finishSheet() { openSheet({ type: 'finish' }); },
   finish() { finishWorkout(); },
   setPhase(el) { state.settings.dietPhase = el.dataset.v; state.settings.phaseSince = new Date().toISOString(); state.settings.phaseHintSnooze = null; save(); toast(`Diet phase: ${PHASE_NAME[el.dataset.v]}`); if (ui.sheet) renderSheet(); render(); },
+  setMaxSets(el) {
+    state.settings.maxSets = el.dataset.v === 'auto' ? null : +el.dataset.v;
+    save();
+    toast(state.settings.maxSets ? `At most ${state.settings.maxSets} sets a lift, from your next workout` : 'Sets per lift: auto');
+    if (ui.sheet) renderSheet();
+    render();
+  },
+  setRepRange(el) {
+    state.settings.repRange = el.dataset.v === 'auto' ? null : el.dataset.v.split('-').map(Number);
+    save();
+    toast(state.settings.repRange ? `Weighted lifts aim for ${state.settings.repRange.join('–')} reps, from your next workout` : 'Rep range: auto');
+    if (ui.sheet) renderSheet();
+    render();
+  },
   setSupersets(el) { state.settings.supersets = el.dataset.v !== 'off'; save(); toast(state.settings.supersets ? 'Supersets on' : 'Supersets off: plans trim sets to fit your time instead'); if (ui.sheet) renderSheet(); render(); },
   phaseHintLater() { state.settings.phaseHintSnooze = new Date(Date.now() + 14 * DAY).toISOString(); save(); render(); },
   finishStale() { finishWorkout(new Date(lastActive(state.activeWorkout)).toISOString()); },

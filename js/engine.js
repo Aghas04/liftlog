@@ -560,11 +560,16 @@ export function suggest(ex, history, opts) {
     // Small isolation lift with a big next step (15 -> 20 lb lateral raises is
     // +33%): add reps up to 15 first. Growth is similar across a wide rep range
     // when sets are hard (Schoenfeld et al. 2017), and the jump lands better.
-    const ext = zMax + 3;
-    if (!isBW && !assisted && !ex.compound && w > 0 && (w2 - w) / w > 0.15 && bestRepsAt(w) < ext) {
+    // With your own rep range (opts.extTop): any weighted lift whose next
+    // weight would land under the range adds reps up to extTop first.
+    const ext = opts.extTop ?? zMax + 3;
+    const custom = opts.extTop != null;
+    if (!isBW && !assisted && w > 0 && bestRepsAt(w) < ext && (custom || (!ex.compound && (w2 - w) / w > 0.15))) {
       // One more than last time, fewer if you're more tired today.
       const r = Math.min(ext, Math.max(zMin, rB + 1 + nudge));
-      return { ...build(w, r, 'reps', `Next weight is a big jump (+${Math.round(((w2 - w) / w) * 100)}%) — add reps up to ${ext} first. A smaller step for this lift helps if your gym has one.`, 1), zone: [zMin, ext], bigJump: true };
+      const why = custom ? `Next weight (+${Math.round(((w2 - w) / w) * 100)}%) would land under ${zMin} reps — add reps up to ${ext} first so it lands in your range.`
+        : `Next weight is a big jump (+${Math.round(((w2 - w) / w) * 100)}%) — add reps up to ${ext} first. A smaller step for this lift helps if your gym has one.`;
+      return { ...build(w, r, 'reps', why, 1), zone: [zMin, ext], bigJump: true };
     }
     if (!isBW) {
       // Weighted lifts never go past 12, even when the next weight is a big
