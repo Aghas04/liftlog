@@ -387,6 +387,7 @@ export function buildBlock(input) {
             if (main === emphasis && !(strength && j === 0 && MAJOR.includes(m))) s += 2.5;
             if (j === 0 && ex.compound && MAJOR.includes(m)) s += 3;
             if (used.has(main)) s -= 6;
+            if (picks.some(p => familyOf(lookup(p)) === familyOf(ex))) s -= 50; // one squat (hinge, lunge…) a day
             if (ex.hard && profile.level !== 'advanced') s -= 5;              // e.g. Nordic curls: advanced only
             if (!ex.regions) s -= 3;                                          // custom lift: its coverage is a guess
             // A/B/C variants differ by movement, or by a version that trains it
@@ -426,6 +427,47 @@ export function buildBlock(input) {
 }
 
 // Split n sets into k exercises, each 2-4 sets.
+// The lifts a session may use for a muscle: its own, then extra ones borrowed
+// from this day type's other A/B/C variants when fewer sets per lift need more
+// lifts. Borrowed lifts are other days' accessories (never their main lift),
+// never a movement the session already has (no back squat + front squat + hack
+// squat in one day), and a session keeps at most 2 compound lifts per muscle:
+// stacking the same heavy pattern adds fatigue without training new parts.
+const MAX_COMPOUNDS_PER_MUSCLE = 2;
+// Movements that load a muscle the same way count as one family: a session
+// does at most one of each (one squat, one hinge, one single-leg lift, one
+// bridge). Leg press stays its own: it adds quad work without the spinal load.
+const FAMILY = {
+  squat: 'squat', front_squat: 'squat', hack_squat: 'squat', goblet_squat: 'squat', pendulum_squat: 'squat', v_squat: 'squat', belt_squat: 'squat',
+  split_squat: 'single_leg', lunge: 'single_leg', step_up: 'single_leg',
+  deadlift: 'hinge', rdl: 'hinge', good_morning: 'hinge',
+  hip_thrust: 'bridge', glute_bridge: 'bridge',
+};
+export const familyOf = ex => (ex ? FAMILY[ex.movement] || ex.movement || ex.id : null);
+export function liftsFor(own = [], spare = [], lookup) {
+  const list = [];
+  const fams = new Set();
+  let compounds = 0;
+  // The day's own lifts, minus a second lift of a family it already has.
+  for (const id of own) {
+    const ex = lookup(id);
+    const f = familyOf(ex) || id;
+    if (fams.has(f)) continue;
+    list.push(id);
+    fams.add(f);
+    if (ex?.compound) compounds++;
+  }
+  for (const id of spare) {
+    const ex = lookup(id);
+    if (!ex || list.includes(id) || fams.has(familyOf(ex))) continue;
+    if (ex.compound && compounds >= MAX_COMPOUNDS_PER_MUSCLE) continue;
+    list.push(id);
+    fams.add(familyOf(ex));
+    if (ex.compound) compounds++;
+  }
+  return list;
+}
+
 function splitSets(total, k) {
   const base = Math.floor(total / k);
   return Array.from({ length: k }, (_, i) => base + (i < total - base * k ? 1 : 0));
@@ -499,7 +541,7 @@ export function buildSession({ type, variant, setsByMuscle, lookup, profile, sec
   const notes = [];
   for (const m of day.muscles) {
     const sets = setsByMuscle[m] || 0;
-    const list = [...new Set([...(variant[m] || []), ...(maxSets < 4 ? spare[m] || [] : [])])];
+    const list = liftsFor(variant[m] || [], maxSets < 4 ? spare[m] || [] : [], lookup);
     if (sets < 2 || !list.length) continue;
     const k = Math.min(list.length, Math.max(sets >= 4 ? 2 : 1, Math.ceil(sets / maxSets)));
     const per = splitSets(Math.min(sets, k * maxSets), k);
@@ -859,9 +901,10 @@ export function planWeek(input) {
   const restSec = Math.max(60, secPerSet - 40);
   // Fewer sets per lift: the day can also use the lifts its other A/B/C variants
   // already train this muscle with (never one taken out of this session).
-  const spareOf = s => (maxSets < 4 ? Object.fromEntries(Object.keys(MUSCLES).map(m => [m, (plan.slots[s.type] || []).flatMap(v => v[m] || [])
+  // (Only other variants' accessories: index 0 is each day's main lift.)
+  const spareOf = s => (maxSets < 4 ? Object.fromEntries(Object.keys(MUSCLES).map(m => [m, (plan.slots[s.type] || []).flatMap(v => (v[m] || []).slice(1))
     .filter(id => !(edits[s.seq]?.remove || []).includes(id))])) : {});
-  const listOf = (s, m) => [...new Set([...(s.variant[m] || []), ...(spareOf(s)[m] || [])])];
+  const listOf = (s, m) => liftsFor(s.variant[m] || [], maxSets < 4 ? spareOf(s)[m] || [] : [], lookup);
   const built = sessions.map((s, i) => buildSession({ type: s.type, variant: s.variant, setsByMuscle: perSession[i], lookup, profile, secPerSet, restSec, perLift, rests, timeScale: timeScale || 1, supersets, maxSets, spare: spareOf(s), mainZone: repRange || [3, 6] }));
 
   // Make the week add up. Count what's done plus what's planned exactly the way

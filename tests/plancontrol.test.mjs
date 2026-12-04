@@ -182,34 +182,35 @@ test('block edit changes the A/B/C slot for the rest of the block', () => {
   assert.ok(!plan.slots.upper[0].biceps.includes(from));
 });
 
-test(`learning: a lift edited away ${LEARN_AFTER} times is excluded and replaced everywhere`, () => {
+test('removing or swapping a lift, however often, never keeps it out of future plans', () => {
   let plan = fresh();
   const variant = plan.slots.upper[0];
   const from = variant.triceps[1] || variant.triceps[0];
-  const r1 = editSession(plan, { seq: 0, type: 'upper', slot: 0, action: 'remove', from, scope: 'week' }, ctx);
-  assert.equal(r1.learned, null);
-  const r2 = editSession(r1.plan, { seq: 2, type: 'upper', slot: 1, action: 'remove', from, scope: 'week' }, ctx);
-  assert.equal(r2.learned, from);
-  assert.ok(r2.plan.excluded.includes(from));
-  assert.ok(!allSlotIds(r2.plan).includes(from), 'gone from every slot');
-  // Triceps still get trained.
-  for (const v of r2.plan.slots.upper) assert.ok((v.triceps || []).length >= 1);
-  assert.ok(blockedLifts({}, r2.plan).includes(from));
-  // Undo the learning.
-  const back = unexclude(r2.plan, from);
-  assert.ok(!back.excluded.includes(from));
-  assert.equal(back.edits[from], undefined);
+  for (let i = 0; i < LEARN_AFTER + 2; i++) {
+    const r = editSession(plan, { seq: i * 2, type: 'upper', slot: i % 2, action: 'remove', from, scope: 'week' }, ctx);
+    assert.equal(r.learned, null);
+    plan = r.plan;
+  }
+  const calf = plan.slots.lower[0].calves[0];
+  const to = EXERCISES.find(e => e.muscle === 'calves' && e.id !== calf).id;
+  for (let i = 0; i < LEARN_AFTER + 1; i++) plan = editSession(plan, { seq: 1 + i * 2, type: 'lower', slot: 0, action: 'swap', from: calf, to, scope: 'week' }, ctx).plan;
+  assert.ok(!(plan.excluded || []).includes(from) && !(plan.excluded || []).includes(calf));
+  assert.ok(allSlotIds(plan).includes(from), 'still in the block');
+  assert.ok(allSlotIds(plan).includes(calf));
+  assert.ok(!blockedLifts({}, plan).includes(from));
 });
 
-test('learning via swaps puts the chosen lift in', () => {
-  let plan = fresh();
-  const from = plan.slots.lower[0].calves[0];
-  const to = EXERCISES.find(e => e.muscle === 'calves' && e.id !== from).id;
-  plan = editSession(plan, { seq: 1, type: 'lower', slot: 0, action: 'swap', from, to, scope: 'week' }, ctx).plan;
-  const r = editSession(plan, { seq: 3, type: 'lower', slot: 1, action: 'swap', from, to, scope: 'week' }, ctx);
-  assert.equal(r.learned, from);
-  assert.ok(allSlotIds(r.plan).includes(to));
-  assert.ok(!allSlotIds(r.plan).includes(from));
+test("'Don't plan this lift again' keeps it out, replaced everywhere, and can be undone", async () => {
+  const { excludeLift } = await import('../js/plancontrol.js');
+  const plan = fresh();
+  const from = plan.slots.upper[0].triceps[0];
+  const out = excludeLift(plan, from, ctx);
+  assert.ok(out.excluded.includes(from));
+  assert.ok(!allSlotIds(out).includes(from), 'gone from every slot');
+  for (const v of out.slots.upper) assert.ok((v.triceps || []).length >= 1, 'triceps still trained');
+  assert.ok(blockedLifts({}, out).includes(from));
+  const back = unexclude(out, from);
+  assert.ok(!back.excluded.includes(from));
 });
 
 test("'This hurt': dropFromBlock replaces the lift for the same region", () => {

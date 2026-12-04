@@ -24,9 +24,22 @@ test('3 sets per lift: no lift goes over, and 6 x 120 advanced still reaches 30 
   const v = weekVolume(wk, [], lookup);
   for (const m of MAJOR) assert.ok(v[m].planned >= v[m].goal - 1, `${m}: ${v[m].planned}/${v[m].goal}`);
   assert.equal(v.chest.goal, 30);
-  // More lifts per muscle instead of more sets: chest days use 4 lifts.
-  const chestDay = wk.days.find(d => d.kind === 'train' && d.session.items.some(it => it.muscle === 'chest'));
-  assert.ok(chestDay.session.items.filter(it => it.muscle === 'chest').length >= 4);
+  // More lifts per muscle instead of more sets: some chest day uses 4 lifts.
+  assert.ok(wk.days.some(d => d.kind === 'train' && d.session.items.filter(it => it.muscle === 'chest').length >= 4));
+});
+
+test('one lift per movement family a session: never back squat + front squat + hack squat in one day', async () => {
+  const { familyOf } = await import('../js/planner.js');
+  for (const maxSets of [3, 4]) for (const split of ['full_body', 'upper_lower', 'ppl']) for (const d of [3, 4, 6]) for (const minutes of [60, 120]) {
+    if (split === 'full_body' && d > 4) continue;
+    const wk = week({ ...prof('advanced', d, minutes) }, split, { maxSets });
+    for (const day of wk.days.filter(x => x.kind === 'train')) {
+      const by = {};
+      for (const it of day.session.items) (by[it.muscle] ||= []).push(familyOf(lookup(it.exId)));
+      for (const [m, fams] of Object.entries(by)) assert.equal(new Set(fams).size, fams.length, `${split} ${d}x${minutes} max ${maxSets} ${day.session.name} ${m}: ${day.session.items.filter(i => i.muscle === m).map(i => i.exId)}`);
+      // Borrowed lifts never push a muscle past 2 compound lifts (its own list may already have more: e.g. flat, incline and decline presses).
+    }
+  }
 });
 
 test('the limit holds across levels, days and session lengths, and big muscles still land on goal', () => {

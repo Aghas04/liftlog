@@ -21,7 +21,7 @@ import {
 import { PLAN_DAYS, recommendSplits, readinessAdjust, swapSuggestions, splitById, slotLetter, weeklyTargets, goalSizing, modelSeconds } from './planner.js';
 import {
   createPlan, blockedLifts, maintainPlan, currentWeek, upcomingDays, weekVolume, todayOf, nextTraining, pausePlan, resumePlan, setWeekDays, editSession,
-  unexclude, dropFromBlock, sessionEntries, runReview, approveReview, postponeReview, reviewDue, isPaused, blockWeek,
+  unexclude, excludeLift, dropFromBlock, sessionEntries, runReview, approveReview, postponeReview, reviewDue, isPaused, blockWeek,
   replacementFor, swapOptions, STRENGTH_ZONE, planPool, regeneratePlan,
 } from './plancontrol.js';
 import {
@@ -1785,22 +1785,21 @@ function applyPlanEdit(seq, i, action, to) {
   save();
   // Say what else moved so every part stays trained.
   const also = r.changes.map(c => `${c.name || `${PLAN_DAYS[c.type].name} ${slotLetter(c.slot)}`}: ${exercise(c.to).name} for ${REGIONS[c.region].name.toLowerCase()}`);
-  if (r.learned) toast(`Got it — ${exercise(r.learned).name} won't be planned anymore`);
-  else if (also.length) toast(`Changed. To keep everything trained: ${also.join('; ')}`, 5000);
+  if (also.length) toast(`Changed. To keep everything trained: ${also.join('; ')}`, 5000);
   else toast(scope === 'block' ? 'Changed for the rest of the block' : 'Changed for this session');
   openSheet({ type: 'planSession', seq, scope });
   render();
 }
 
-// Count a mid-workout swap or removal in a planned workout, so the plan learns.
+// A mid-workout swap or removal in a planned workout: recorded for today's
+// session only, so the rest of the week can make up the volume. It never
+// keeps the lift out of future plans (that's "Don't plan this lift again").
 function learnFromWorkoutEdit(fromId, toId) {
   const w = state.activeWorkout;
   if (!w?.plan || !state.plan || w.plan.id !== state.plan.id) return;
   const action = toId ? 'swap' : 'remove';
   const type = w.dayType.slice(5);
-  const r = editSession(state.plan, { seq: w.plan.seq, type, slot: 0, action, from: fromId, to: toId, scope: 'week' }, planCtx());
-  state.plan = r.plan;
-  if (r.learned) toast(`Got it — ${exercise(r.learned).name} won't be planned anymore`);
+  state.plan = editSession(state.plan, { seq: w.plan.seq, type, slot: 0, action, from: fromId, to: toId, scope: 'week' }, planCtx()).plan;
 }
 
 // When the workout last moved: the latest ticked set, else its start.
@@ -2714,6 +2713,7 @@ function sheetHtml() {
           <button data-act="hurtSheet"><span>🤕</span>This hurt<i>›</i></button>
           ${isTimed(ex) ? '' : resetOf(e.exId) ? `<button data-act="undoFormReset" data-id="${e.exId}"><span>↩️</span>Undo form reset (${relDays(resetOf(e.exId).at)})</button>` : `<button data-act="formResetSheet"><span>🎯</span>Go lighter to fix my form<i>›</i></button>`}
           <button data-act="notAtGym"><span>🚫</span>My gym doesn't have this</button>
+          ${state.plan ? ((state.plan.excluded || []).includes(e.exId) ? `<button data-act="planAgain" data-id="${e.exId}"><span>↺</span>Plan this lift again</button>` : `<button data-act="neverPlan"><span>⛔</span>Don't plan this lift again</button>`) : ''}
         </div>
         <div class="menu-list">
           <button data-act="exSettings"><span>⚙️</span>Lift settings<i>›</i></button>
@@ -3034,7 +3034,7 @@ function sheetHtml() {
         <div class="field"><span>Strength standards</span>${chips([['male', "Men's"], ['female', "Women's"]], 'setStandards', null, k => state.settings.standards === k)}</div>`;
       const plan = state.plan ? `
         <div class="stack"><button class="btn" data-act="planSetup">⚙️ Plan settings</button></div>
-        ${state.plan.excluded?.length ? `<div class="field" style="margin-top:12px"><span>Lifts the plan learned to skip. Tap to allow again</span>
+        ${state.plan.excluded?.length ? `<div class="field" style="margin-top:12px"><span>Lifts you took out of your plan. Tap to plan again</span>
           <div class="chips">${state.plan.excluded.map(id => `<button data-act="unexclude" data-id="${id}">↺ ${esc(exercise(id).name)}</button>`).join('')}</div></div>` : ''}
         <div class="stack" style="margin-top:12px"><button class="btn danger" data-act="deletePlan">Delete weekly plan</button></div>`
         : `<p class="muted small">No weekly plan yet.</p><button class="btn" data-act="planSetup">Set up a plan</button>`;
@@ -3797,6 +3797,20 @@ const actions = {
     const e = state.activeWorkout.exercises[ui.sheet.ei];
     state.settings.painFlags = { ...(state.settings.painFlags || {}), [e.exId]: new Date().toISOString() };
     keepOut(ui.sheet.ei, `${exercise(e.exId).name} is kept out of your plans`);
+  },
+  // Keep a lift out of future plans (today's workout stays as it is).
+  neverPlan() {
+    const id = state.activeWorkout.exercises[ui.sheet.ei].exId;
+    state.plan = excludeLift(state.plan, id, { ...planCtx(), blocked: blocked() });
+    save();
+    toast(`${exercise(id).name} won't be planned again. Today's workout is unchanged.`);
+    renderSheet();
+  },
+  planAgain(el) {
+    state.plan = unexclude(state.plan, el.dataset.id);
+    save();
+    toast(`${exercise(el.dataset.id).name} can be planned again`);
+    renderSheet();
   },
   notAtGym() {
     const e = state.activeWorkout.exercises[ui.sheet.ei];

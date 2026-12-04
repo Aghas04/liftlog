@@ -506,18 +506,10 @@ export function editSession(plan, edit, ctx) {
       if (orig) { delete we.replace[orig]; we.remove.push(orig); } else we.remove.push(from);
     }
   }
-  // Learn: count edits per lift.
-  next.edits ||= {};
-  next.edits[from] = (next.edits[from] || 0) + 1;
-  let learned = null;
-  if (next.edits[from] >= LEARN_AFTER && !(next.excluded || []).includes(from)) {
-    next.excluded = [...(next.excluded || []), from];
-    learned = from;
-    // Swap it out of the rest of the block too.
-    const repl = action === 'swap' && to ? ctx.lookup(to)
-      : replacementFor(from, { plan: next, ...ctx, blocked: [...(ctx.blocked || []), ...next.excluded] });
-    next.slots = replaceInSlots(next.slots, from, repl?.id || null);
-  }
+  // A swap or removal changes only what it was made for (this session, or
+  // the block when chosen there). It never keeps a lift out of future plans:
+  // that's its own action (excludeLift), so you decide it.
+  const learned = null;
   // Keep every part of the muscle covered: across A/B/C for block edits,
   // across the rest of this week for one-session edits (ctx.weekOf builds a week).
   let changes = [];
@@ -531,7 +523,18 @@ export function editSession(plan, edit, ctx) {
   return { plan: next, learned, changes };
 }
 
-/** Undo learning: let an excluded lift back into future plans. */
+/**
+ * "Don't plan this lift again": keep it out of future plans and take it out
+ * of the current block, putting in a lift for the same area where there is one.
+ */
+export function excludeLift(plan, exId, ctx) {
+  const excluded = [...new Set([...(plan.excluded || []), exId])];
+  const next = { ...plan, excluded };
+  const repl = replacementFor(exId, { plan: next, ...ctx, blocked: [...(ctx.blocked || []), ...excluded] });
+  return { ...next, slots: replaceInSlots(next.slots, exId, repl?.id || null) };
+}
+
+/** Let an excluded lift back into future plans. */
 export function unexclude(plan, exId) {
   const edits = { ...(plan.edits || {}) };
   delete edits[exId];
